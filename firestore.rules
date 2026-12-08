@@ -1,0 +1,88 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isString(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max;
+    }
+
+    // Herkese (üyelere) açık profil: yalnızca ad ve üyelik tarihi.
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.auth.uid == userId
+        && validProfile()
+        && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && request.auth.uid == userId
+        && validProfile()
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      function validProfile() {
+        return request.resource.data.keys().hasOnly(['name', 'createdAt'])
+          && isString(request.resource.data.name, 1, 100);
+      }
+    }
+
+    match /ads/{adId} {
+      // Bütün üyeler tüm ilanları görebilir.
+      allow read: if signedIn();
+
+      // Yalnızca kendi adına ilan açabilir.
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && validAd();
+
+      // Yalnızca ilan sahibi değiştirebilir; sahiplik ve tarih sabittir.
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && validAd();
+
+      // Yalnızca ilan sahibi silebilir.
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      function validAd() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['ownerId', 'ownerName', 'title',
+            'category', 'description', 'location', 'price', 'cover',
+            'photoCount', 'createdAt', 'updatedAt'])
+          && isString(data.ownerName, 1, 100)
+          && isString(data.title, 5, 80)
+          && data.category in ['Emlak', 'Vasıta', 'Elektronik', 'Ev & Yaşam',
+              'İş İlanları', 'Ders & Eğitim', 'Hizmetler', 'Spor & Hobi',
+              'Kayıp & Bulunan', 'Etkinlik']
+          && isString(data.description, 20, 1000)
+          && isString(data.location, 0, 60)
+          && isString(data.price, 0, 30)
+          && data.cover is bytes && data.cover.size() <= 120 * 1024
+          && data.photoCount is int
+          && data.photoCount >= 1 && data.photoCount <= 8
+          && data.updatedAt == request.time;
+      }
+
+      match /photos/{photoId} {
+        allow read: if signedIn();
+
+        // getAfter: ilan aynı toplu yazımda oluşturuluyor olabilir.
+        allow create, update: if signedIn()
+          && photoId.matches('^[0-7]$')
+          && getAfter(/databases/$(database)/documents/ads/$(adId))
+               .data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['data'])
+          && request.resource.data.data is bytes
+          && request.resource.data.data.size() <= 700 * 1024;
+
+        // get: ilan aynı toplu yazımda siliniyor olabilir.
+        allow delete: if signedIn()
+          && get(/databases/$(database)/documents/ads/$(adId))
+               .data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}
